@@ -824,38 +824,9 @@ impl RickifyApp {
         }
 
         let worker = {
-            let wasm_script_src = js_sys::Reflect::get(
-                &js_sys::global(),
-                &JsValue::from_str("__wbindgen_script_src"),
-            )
-            .ok()
-            .and_then(|v| v.as_string())
-            .and_then(|url| url.rsplit('/').next().map(|s| format!("./{}", s)))
-            .unwrap_or_else(|| {
-                // Fallback: parse from Error stack trace to find rickify-{hash}.js
-                let error = js_sys::Error::new("stack trace");
-                if let Ok(stack_val) = js_sys::Reflect::get(&error, &JsValue::from_str("stack")) {
-                    if let Some(stack) = stack_val.as_string() {
-                        // Look for rickify-{hash}.js in the stack
-                        if let Some(start) = stack.find("rickify-") {
-                            let rest = &stack[start..];
-                            if let Some(end) = rest.find(".js") {
-                                let filename = &rest[..end + 3];
-                                return format!("./{}", filename);
-                            }
-                        }
-                    }
-                }
-
-                String::from("./rickify.js")
-            });
-
-            // Use worker.js and pass the script name as a query parameter
-            let worker_url = format!("./worker.js?script={}", wasm_script_src);
-
             let opts = WorkerOptions::new();
             opts.set_type(WorkerType::Module);
-            let w = Worker::new_with_options(&worker_url, &opts).expect("worker");
+            let w = Worker::new_with_options("./worker.js", &opts).expect("worker");
 
             // ---- onerror: may be ErrorEvent OR a generic Event/JsValue ----
             let onerror = Closure::wrap(Box::new(move |e: JsValue| {
