@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+
+<!-- Disable zooming: -->
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+
+<head>
+    <title>Rickify</title>
+
+    <meta name="description" content="Morph any image into Never Gonna Give You Up">
+    <meta name="keywords" content="image processing, image morphing, optimal transport, rickify">
+    <meta name="robots" content="index, follow">
+
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Rickify">
+    <meta property="og:description" content="Morph any image into Never Gonna Give You Up">
+    <meta property="og:image:width" content="512">
+    <meta property="og:image:height" content="512">
+    <meta property="og:site_name" content="Rickify">
+
+    <meta property="twitter:card" content="summary_large_image">
+    <meta property="twitter:title" content="Rickify">
+    <meta property="twitter:description" content="Morph any image into Never Gonna Give You Up">
+
+    <meta name="application-name" content="Rickify">
+    <meta name="format-detection" content="telephone=no">
+
+    <!-- config for our rust wasm binary. go to https://trunkrs.dev/assets/#rust for more customization -->
+    <link data-trunk rel="rust" data-wasm-opt="4" data-integrity="none" />
+    <!-- this is the base url relative to which other urls will be constructed. trunk will insert this from the public-url option -->
+    <base data-trunk-public-url />
+
+    <link data-trunk rel="icon" href="Icon.png" data-integrity="none">
+
+    <link data-trunk rel="copy-file" href="Icon.png" data-integrity="none" />
+    <link data-trunk rel="copy-file" href="assets/sw.js" data-integrity="none" />
+    <link data-trunk rel="copy-file" href="assets/manifest.json" />
+    <link data-trunk rel="copy-file" href="worker.js" data-integrity="none" />
+    <link data-trunk rel="copy-file" href="output.mp4" data-integrity="none" />
+
+
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="Icon.png">
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="white">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#404040">
+
+    <style>
+        html {
+            /* Remove touch delay: */
+            touch-action: manipulation;
+        }
+
+        body {
+            /* Light mode background color for what is not covered by the egui canvas,
+            or where the egui canvas is translucent. */
+            background: #909090;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            body {
+                /* Dark mode background color for what is not covered by the egui canvas,
+                or where the egui canvas is translucent. */
+                background: #404040;
+            }
+        }
+
+        /* Allow canvas to fill entire web page: */
+        html,
+        body {
+            overflow: hidden;
+            margin: 0 !important;
+            padding: 0 !important;
+            height: 100%;
+            width: 100%;
+        }
+
+        /* Make canvas fill entire document: */
+        canvas {
+            margin-right: auto;
+            margin-left: auto;
+            display: block;
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            /* Limit canvas size for WebGL compatibility (max 4096x4096) */
+            max-width: 4096px;
+            max-height: 4096px;
+        }
+
+        .centered {
+            margin-right: auto;
+            margin-left: auto;
+            display: block;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #f0f0f0;
+            font-size: 24px;
+            font-family: Ubuntu-Light, Helvetica, sans-serif;
+            text-align: center;
+        }
+
+        #rfd-output {
+            font-weight: bold;
+            padding-bottom: 10px;
+            padding-top: 10px;
+        }
+
+        #rfd-input {
+            font-weight: bold;
+            padding-bottom: 10px;
+            padding-top: 10px;
+        }
+
+        #rfd-card {
+            font-family: Arial, Helvetica, sans-serif;
+            border: white 1px solid;
+            border-radius: 10px;
+        }
+
+        /* ---------------------------------------------- */
+        /* Loading animation from https://loading.io/css/ */
+        .lds-dual-ring {
+            display: inline-block;
+            width: 24px;
+            height: 24px;
+        }
+
+        .lds-dual-ring:after {
+            content: " ";
+            display: block;
+            width: 24px;
+            height: 24px;
+            margin: 0px;
+            border-radius: 50%;
+            border: 3px solid #fff;
+            border-color: #fff transparent #fff transparent;
+            animation: lds-dual-ring 1.2s linear infinite;
+        }
+
+        @keyframes lds-dual-ring {
+            0% {
+                transform: rotate(0deg);
+            }
+
+            100% {
+                transform: rotate(360deg);
+            }
+        }
+
+        .error {
+            padding-top: 10px;
+            font-size: small;
+            opacity: 0.6;
+        }
+
+    </style>
+</head>
+
+<body>
+    <!-- The WASM code will resize the canvas dynamically -->
+    <!-- the id is hardcoded in main.rs . so, make sure both match. -->
+    <canvas id="the_canvas_id"></canvas>
+
+    <!-- the loading spinner will be removed in main.rs -->
+    <div class="centered" id="loading_text">
+        <noscript>You need javascript to use this website</noscript>
+        <p style="font-size:16px">
+            Loading…
+        </p>
+        <div class="lds-dual-ring"></div>
+    </div>
+
+    
+    <!--Register Service Worker. this will cache the wasm / js scripts for offline use (for PWA functionality). -->
+    <!-- Force refresh (Ctrl + F5) to load the latest files instead of cached files  -->
+    <script>
+        // We disable caching during development so that we always view the latest version.
+        if ('serviceWorker' in navigator && window.location.hash !== "#dev") {
+            window.addEventListener('load', function () {
+                navigator.serviceWorker.register('sw.js');
+            });
+        }
+
+        function addShareButton() {
+            const downloadLink = document.getElementById('rfd-output');
+            if (!downloadLink) {
+                return;
+            }
+
+            const parent = downloadLink.parentElement;
+            if (parent.querySelector('.share-button')) {
+                return;
+            }
+
+            // remove the "Ok" button, keep only "Cancel" button
+            const rfdButtons = parent.querySelectorAll('.rfd-button');
+            if (rfdButtons.length >= 2) {
+                rfdButtons[0].remove();
+            }
+
+            if (!navigator.share) {
+                return;
+            }
+
+            const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+                (navigator.maxTouchPoints && navigator.maxTouchPoints > 2);
+
+            if (!isMobile) {
+                return;
+            }
+
+            const blobUrl = downloadLink.href;
+            const fileName = downloadLink.download || 'recording.gif';
+
+            const container = document.createElement('div');
+            container.style.cssText = `
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
+                align-items: center;
+                font-weight: bold;
+                padding-bottom: 10px;
+                padding-top: 10px;
+            `;
+
+            const shareButton = document.createElement('button');
+            shareButton.className = 'share-button';
+            shareButton.textContent = 'save/share';
+            shareButton.style.cssText = `
+                padding: 12px 24px;
+                background-color: #007bff;
+                color: white;
+                border: none;
+                border-radius: 5px;
+                cursor: pointer;
+                font-weight: bold;
+                font-size: 16px;
+                touch-action: manipulation;
+                -webkit-tap-highlight-color: transparent;
+                width: 100%;
+                max-width: 300px;
+            `;
+
+            shareButton.addEventListener('click', async function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+
+                try {
+                    const response = await fetch(blobUrl);
+                    const blob = await response.blob();
+                    const file = new File([blob], fileName, { type: 'image/gif' });
+
+                    if (navigator.canShare && !navigator.canShare({ files: [file] })) {
+                        throw new Error('File sharing not supported');
+                    }
+
+                    await navigator.share({
+                        files: [file],
+                        title: 'obamification',
+                        text: 'made with https://obamify.com'
+                    });
+                } catch (error) {
+                    if (error.name !== 'AbortError') {
+                        console.error('Error sharing:', error);
+                        // Fall back to showing the download link
+                        alert('Could not share file: ' + error.message + '\nTry using the download link instead.');
+                    } else {
+                        console.log('Share cancelled by user');
+                    }
+                }
+            });
+
+            // Style the download link as a secondary button
+            downloadLink.style.cssText = `
+                padding: 10px 20px;
+                background-color: transparent;
+                color: white;
+                border: 1px solid white;
+                border-radius: 5px;
+                cursor: pointer;
+                font-weight: normal;
+                font-size: 14px;
+                text-decoration: none;
+                display: inline-block;
+                touch-action: manipulation;
+            `;
+            downloadLink.textContent = 'or download file';
+
+            // Wrap everything in the container
+            parent.insertBefore(container, downloadLink);
+            container.appendChild(shareButton);
+            container.appendChild(downloadLink);
+        }
+
+        const observer = new MutationObserver(function (mutations) {
+            mutations.forEach(function (mutation) {
+                if (mutation.addedNodes.length) {
+                    addShareButton();
+                }
+            });
+        });
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function () {
+                observer.observe(document.body, {
+                    childList: true,
+                    subtree: true
+                });
+            });
+        } else {
+            observer.observe(document.body, {
+                childList: true,
+                subtree: true
+            });
+        }
+
+        // Combined morph + output.mp4 exporter using single-threaded ffmpeg.wasm
+        (function () {
+            let state = null;
+            let ffmpegInstance = null;
+            let statusEl = null;
+
+            function setStatus(text) {
+                if (!text) {
+                    if (statusEl) {
+                        statusEl.remove();
+                        statusEl = null;
+                    }
+                    return;
+                }
+                if (!statusEl) {
+                    statusEl = document.createElement('div');
+                    statusEl.style.cssText = `
+                        position: fixed;
+                        bottom: 20px;
+                        left: 50%;
+                        transform: translateX(-50%);
+                        background: rgba(0, 0, 0, 0.85);
+                        color: #fff;
+                        padding: 10px 18px;
+                        border-radius: 8px;
+                        font-family: Arial, Helvetica, sans-serif;
+                        font-size: 14px;
+                        z-index: 2000;
+                        pointer-events: none;
+                    `;
+                    document.body.appendChild(statusEl);
+                }
+                statusEl.textContent = text;
+            }
+
+            async function getFFmpeg() {
+                if (ffmpegInstance && ffmpegInstance.loaded) {
+                    return ffmpegInstance;
+                }
+                const ffmpegBase = 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.10/dist/esm';
+                const utilBase = 'https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.1/dist/esm';
+                const coreBase = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist/esm';
+
+                const [{ FFmpeg }, { toBlobURL }, workerResp, constResp, errorsResp] = await Promise.all([
+                    import(`${ffmpegBase}/index.js`),
+                    import(`${utilBase}/index.js`),
+                    fetch(`${ffmpegBase}/worker.js`),
+                    fetch(`${ffmpegBase}/const.js`),
+                    fetch(`${ffmpegBase}/errors.js`),
+                ]);
+
+                // Build a same-origin blob URL for ffmpeg's module worker with rewritten relative imports
+                const [workerCode, constCode, errorsCode] = await Promise.all([
+                    workerResp.text(),
+                    constResp.text(),
+                    errorsResp.text(),
+                ]);
+                const constURL = URL.createObjectURL(new Blob([constCode], { type: 'text/javascript' }));
+                const errorsURL = URL.createObjectURL(new Blob([errorsCode], { type: 'text/javascript' }));
+                const patchedWorkerCode = workerCode
+                    .replace(/(['"])\.\/const\.js\1/g, JSON.stringify(constURL))
+                    .replace(/(['"])\.\/errors\.js\1/g, JSON.stringify(errorsURL));
+                const classWorkerURL = URL.createObjectURL(
+                    new Blob([patchedWorkerCode], { type: 'text/javascript' })
+                );
+
+                const ffmpeg = new FFmpeg();
+                ffmpeg.on('log', ({ message }) => {
+                    console.debug('[ffmpeg]', message);
+                });
+
+                await ffmpeg.load({
+                    classWorkerURL,
+                    coreURL: await toBlobURL(`${coreBase}/ffmpeg-core.js`, 'text/javascript'),
+                    wasmURL: await toBlobURL(`${coreBase}/ffmpeg-core.wasm`, 'application/wasm'),
+                });
+
+                ffmpegInstance = ffmpeg;
+                return ffmpeg;
+            }
+
+            async function captureFirstFramePng(url, outW, outH) {
+                const video = document.createElement('video');
+                video.src = url;
+                video.muted = true;
+                video.playsInline = true;
+                video.preload = 'auto';
+
+                await new Promise((resolve, reject) => {
+                    video.onloadeddata = resolve;
+                    video.onerror = () => reject(new Error('Failed to load output.mp4'));
+                });
+
+                if (video.currentTime !== 0) {
+                    await new Promise((resolve) => {
+                        video.onseeked = resolve;
+                        video.currentTime = 0;
+                    });
+                }
+
+                const c = document.createElement('canvas');
+                c.width = outW;
+                c.height = outH;
+                const ctx = c.getContext('2d');
+                ctx.drawImage(video, 0, 0, outW, outH);
+                const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
+                return new Uint8Array(await blob.arrayBuffer());
+            }
+
+            async function getVideoDimensions(url) {
+                const video = document.createElement('video');
+                video.src = url;
+                video.preload = 'metadata';
+                await new Promise((resolve, reject) => {
+                    video.onloadedmetadata = resolve;
+                    video.onerror = () => reject(new Error('Failed to load output.mp4'));
+                });
+                return {
+                    width: video.videoWidth || 1280,
+                    height: video.videoHeight || 720,
+                };
+            }
+
+            window.morphExportStart = function (width, height, fps) {
+                state = {
+                    width,
+                    height,
+                    fps: fps || 12,
+                    frames: [],
+                    cancelled: false,
+                };
+            };
+
+            window.morphExportPushFrame = function (rgba) {
+                if (!state || state.cancelled) return;
+                // Copy out of WASM linear memory immediately
+                state.frames.push(new Uint8Array(rgba));
+            };
+
+            window.morphExportCancel = function () {
+                if (!state) return;
+                state.cancelled = true;
+                state = null;
+                setStatus(null);
+            };
+
+            window.morphExportFinish = async function (baseName) {
+                const current = state;
+                if (!current || current.cancelled || current.frames.length === 0) {
+                    state = null;
+                    setStatus(null);
+                    return;
+                }
+
+                try {
+                    setStatus('Loading ffmpeg.wasm...');
+                    const [ffmpeg, dims, outResp] = await Promise.all([
+                        getFFmpeg(),
+                        getVideoDimensions('output.mp4'),
+                        fetch('output.mp4'),
+                    ]);
+
+                    if (current.cancelled) return;
+                    if (!outResp.ok) {
+                        throw new Error(`Failed to fetch output.mp4 (${outResp.status})`);
+                    }
+
+                    const outW = dims.width - (dims.width % 2);
+                    const outH = dims.height - (dims.height % 2);
+                    const morphDuration = (current.frames.length / current.fps).toFixed(3);
+
+                    setStatus('Preparing morph frames...');
+                    const frameSize = current.width * current.height * 4;
+                    const lastFrameBytes = current.frames[current.frames.length - 1];
+                    const rawBuffer = new Uint8Array(current.frames.length * frameSize);
+                    for (let i = 0; i < current.frames.length; i++) {
+                        rawBuffer.set(current.frames[i], i * frameSize);
+                    }
+                    // Free JS frame array early
+                    current.frames = [];
+
+                    // Render the last morph frame to PNG so FFmpeg can -loop it cleanly
+                    const lastCanvas = document.createElement('canvas');
+                    lastCanvas.width = current.width;
+                    lastCanvas.height = current.height;
+                    const lastCtx = lastCanvas.getContext('2d');
+                    lastCtx.putImageData(
+                        new ImageData(new Uint8ClampedArray(lastFrameBytes), current.width, current.height),
+                        0,
+                        0
+                    );
+                    const lastPngBlob = await new Promise((resolve) => lastCanvas.toBlob(resolve, 'image/png'));
+                    const lastPngBytes = new Uint8Array(await lastPngBlob.arrayBuffer());
+
+                    const outputVideoBytes = new Uint8Array(await outResp.arrayBuffer());
+
+                    await ffmpeg.writeFile('morph.raw', rawBuffer);
+                    await ffmpeg.writeFile('morph_last.png', lastPngBytes);
+                    await ffmpeg.writeFile('output.mp4', outputVideoBytes);
+
+                    setStatus('Encoding morph clip...');
+                    const scalePad = `scale=${outW}:${outH}:force_original_aspect_ratio=decrease,pad=${outW}:${outH}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,format=yuv420p`;
+
+                    await ffmpeg.exec([
+                        '-f', 'rawvideo',
+                        '-pix_fmt', 'rgba',
+                        '-s', `${current.width}x${current.height}`,
+                        '-r', String(current.fps),
+                        '-i', 'morph.raw',
+                        '-f', 'lavfi',
+                        '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+                        '-t', morphDuration,
+                        '-vf', scalePad,
+                        '-c:v', 'libx264',
+                        '-preset', 'ultrafast',
+                        '-crf', '23',
+                        '-c:a', 'aac',
+                        '-ar', '44100',
+                        '-ac', '2',
+                        '-shortest',
+                        'morph.mp4',
+                    ]);
+
+                    if (current.cancelled) return;
+
+                    setStatus('Blending morph into output.mp4...');
+                    const firstFrameBytes = await captureFirstFramePng('output.mp4', outW, outH);
+                    await ffmpeg.writeFile('out_first.png', firstFrameBytes);
+
+                    const bridgeDuration = 0.6;
+                    const bridgeFilter = `[0:v]${scalePad}[v0];[1:v]${scalePad}[v1];[v0][v1]xfade=transition=fade:duration=${bridgeDuration}:offset=0,format=yuv420p[v]`;
+                    await ffmpeg.exec([
+                        '-loop', '1',
+                        '-t', String(bridgeDuration),
+                        '-i', 'morph_last.png',
+                        '-loop', '1',
+                        '-t', String(bridgeDuration),
+                        '-i', 'out_first.png',
+                        '-f', 'lavfi',
+                        '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+                        '-filter_complex', bridgeFilter,
+                        '-map', '[v]',
+                        '-map', '2:a',
+                        '-t', String(bridgeDuration),
+                        '-c:v', 'libx264',
+                        '-preset', 'ultrafast',
+                        '-crf', '23',
+                        '-c:a', 'aac',
+                        '-ar', '44100',
+                        '-ac', '2',
+                        '-shortest',
+                        'bridge.mp4',
+                    ]);
+
+                    if (current.cancelled) return;
+
+                    setStatus('Combining with output.mp4...');
+                    const listText = "file 'morph.mp4'\nfile 'bridge.mp4'\nfile 'output.mp4'\n";
+                    await ffmpeg.writeFile('list.txt', new TextEncoder().encode(listText));
+
+                    let concatCode = await ffmpeg.exec([
+                        '-f', 'concat',
+                        '-safe', '0',
+                        '-i', 'list.txt',
+                        '-c', 'copy',
+                        '-movflags', '+faststart',
+                        'combined.mp4',
+                    ]);
+
+                    let combinedBytes = null;
+                    if (concatCode === 0) {
+                        try {
+                            const data = await ffmpeg.readFile('combined.mp4');
+                            if (data && data.length > 0) {
+                                combinedBytes = data;
+                            }
+                        } catch (_) {}
+                    }
+
+                    // Fallback: re-encode concat if stream copy failed due to mismatched codecs/params
+                    if (!combinedBytes) {
+                        setStatus('Re-encoding combined video...');
+                        const filter = `[0:v]${scalePad}[v0];[1:v]${scalePad}[v1];[2:v]${scalePad}[v2];[0:a]aresample=44100[a0];[1:a]aresample=44100[a1];[2:a]aresample=44100[a2];[v0][a0][v1][a1][v2][a2]concat=n=3:v=1:a=1[v][a]`;
+                        concatCode = await ffmpeg.exec([
+                            '-i', 'morph.mp4',
+                            '-i', 'bridge.mp4',
+                            '-i', 'output.mp4',
+                            '-filter_complex', filter,
+                            '-map', '[v]',
+                            '-map', '[a]',
+                            '-c:v', 'libx264',
+                            '-preset', 'ultrafast',
+                            '-crf', '23',
+                            '-c:a', 'aac',
+                            '-ar', '44100',
+                            '-ac', '2',
+                            '-movflags', '+faststart',
+                            'combined.mp4',
+                        ]);
+                        if (concatCode !== 0) {
+                            throw new Error('FFmpeg failed to combine videos.');
+                        }
+                        combinedBytes = await ffmpeg.readFile('combined.mp4');
+                    }
+
+                    if (!current.cancelled && combinedBytes && combinedBytes.length > 0) {
+                        const blob = new Blob([combinedBytes.buffer], { type: 'video/mp4' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `${baseName}.mp4`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        setTimeout(() => URL.revokeObjectURL(url), 5000);
+                    }
+
+                    // Clean up MEMFS files
+                    for (const f of ['morph.raw', 'morph_last.png', 'out_first.png', 'morph.mp4', 'bridge.mp4', 'output.mp4', 'list.txt', 'combined.mp4']) {
+                        await ffmpeg.deleteFile(f).catch(() => {});
+                    }
+                } catch (err) {
+                    console.error('Export failed:', err);
+                    alert('Export failed: ' + err.message);
+                } finally {
+                    setStatus(null);
+                    if (state === current) {
+                        state = null;
+                    }
+                }
+            };
+        })();
+    </script>
+</body>
+
+</html>
+
+<!-- Powered by egui: https://github.com/emilk/egui/ -->

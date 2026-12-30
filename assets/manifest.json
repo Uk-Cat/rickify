@@ -1,0 +1,17 @@
+{
+    "name": "Rickify",
+    "short_name": "Rickify",
+    "icons": [
+        {
+            "src": "/Icon.png",
+            "sizes": "128x128",
+            "type": "image/png"
+        }
+    ],
+    "lang": "en-US",
+    "id": "/index.html",
+    "start_url": "./index.html",
+    "display": "standalone",
+    "background_color": "white",
+    "theme_color": "white"
+}
